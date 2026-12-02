@@ -15,6 +15,8 @@ ja  食  べ  物
 
 Japanese shows the Hepburn romanisation under each symbol.
 
+![trns tangible, then trns --help](img/trns-basic.png)
+
 ## Install
 
 Needs Python 3.11+ and [Claude Code](https://claude.com/claude-code), installed
@@ -35,6 +37,8 @@ trns [-c] [-f LANG] [-t LANG,LANG,...] WORD...
 | `-c` | context mode: origin, usage, one example per language |
 | `-f LANG` | source language (default: detected) |
 | `-t LANG,LANG` | target languages for this call |
+
+![trns -c tangible: origin, usage and an example per language](img/trns-context.png)
 
 In a terminal, long context lines wrap to the window width; piped output
 keeps one line per field.
