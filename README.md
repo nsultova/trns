@@ -36,6 +36,9 @@ trns [-c] [-f LANG] [-t LANG,LANG,...] WORD...
 | `-f LANG` | source language (default: detected) |
 | `-t LANG,LANG` | target languages for this call |
 
+In a terminal, long context lines wrap to the window width; piped output
+keeps one line per field.
+
 Several words are treated as one short phrase. Put `--` before a word that
 starts with a dash: `trns -- -ness`.
 
@@ -77,3 +80,5 @@ python -m unittest discover -s tests
 - use from the phone
 - offline provider (local model via Ollama)
 - Anthropic API provider (faster, billed separately)
+- lookup history file: repeated words answer instantly, and the file doubles
+  as a vocabulary list

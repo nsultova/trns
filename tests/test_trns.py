@@ -309,5 +309,48 @@ class ExampleRomajiTest(unittest.TestCase):
         self.assertNotIn('"romaji"', without)
 
 
+class WrapTest(unittest.TestCase):
+    def ctx(self, origin):
+        return {"source": "de", "labels": dict(trns.DEFAULT_LABELS),
+                "entries": [{"lang": "de", "terms": ["Essen"],
+                             "context": {"origin": origin, "usage": "u", "example": "x"}}]}
+
+    def test_long_line_wraps_with_hanging_indent(self):
+        words = ["wort%d" % i for i in range(20)]
+        out = trns.format_result(self.ctx(" ".join(words)), True, width=40).splitlines()
+        body = out[3:-2]                      # the origin lines
+        self.assertGreater(len(body), 1)
+        self.assertTrue(body[0].startswith("    Origin    wort0 "))
+        for line in body:
+            self.assertLessEqual(trns.cell_width(line), 40)
+            self.assertEqual(line, line.rstrip())
+        for line in body[1:]:
+            self.assertTrue(line.startswith(" " * 14) and line[14] != " ")
+        self.assertEqual(" ".join(" ".join(body).split()[1:]), " ".join(words))
+
+    def test_text_without_spaces_breaks_between_characters(self):
+        text = "猫" * 30                      # 60 cells, no spaces
+        out = trns.format_result(self.ctx(text), True, width=40).splitlines()
+        body = out[3:-2]
+        self.assertGreater(len(body), 1)
+        for line in body:
+            self.assertLessEqual(trns.cell_width(line), 40)
+        self.assertEqual("".join(body).replace("Origin", "").replace(" ", ""), text)
+
+    def test_no_width_means_no_wrapping(self):
+        out = trns.format_result(self.ctx("a " * 200), True).splitlines()
+        self.assertEqual(len(out), 6)
+
+    def test_very_narrow_terminal_is_left_unwrapped(self):
+        out = trns.format_result(self.ctx("a " * 50), True, width=16).splitlines()
+        self.assertEqual(len(out), 6)
+
+
+class TrailingProseTest(unittest.TestCase):
+    def test_brace_in_prose_after_reply(self):
+        raw = "```json\n" + REPLY + "\n```\nNote: {x} is a placeholder."
+        self.assertEqual(trns.parse_reply(raw, ["de"], False)["entries"][0]["terms"], ["Essen"])
+
+
 if __name__ == "__main__":
     unittest.main()

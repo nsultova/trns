@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -157,9 +158,10 @@ def _check_terms(lang: str, terms) -> list:
 
 
 def parse_reply(raw: str, languages: list[str], context: bool) -> dict:
-    start, end = raw.find("{"), raw.rfind("}")
+    # Decode the first JSON object and ignore anything around it (fences, prose).
+    start = raw.find("{")
     try:
-        data = json.loads(raw[start:end + 1]) if 0 <= start < end else None
+        data = json.JSONDecoder().raw_decode(raw, start)[0] if start >= 0 else None
     except json.JSONDecodeError:
         data = None
     if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
@@ -238,18 +240,61 @@ def _plain_terms(entry: dict) -> str:
     return ", ".join("".join(sym for sym, _ in pairs) for pairs in entry["terms"])
 
 
-def format_result(result: dict, context: bool) -> str:
+MIN_WRAP_ROOM = 20
+
+
+def _wrap(text: str, room: int) -> list[str]:
+    """Split text into lines of at most `room` cells, breaking at spaces.
+
+    A stretch without spaces that is too wide on its own (Japanese) is cut
+    between characters.
+    """
+    lines, cur = [], ""
+    for word in text.split(" "):
+        while True:
+            candidate = f"{cur} {word}" if cur else word
+            if cell_width(candidate) <= room:
+                cur = candidate
+                break
+            if cur:
+                lines.append(cur)
+                cur = ""
+                continue
+            n = used = 0
+            for ch in word:
+                if used + cell_width(ch) > room:
+                    break
+                used += cell_width(ch)
+                n += 1
+            n = max(n, 1)
+            lines.append(word[:n])
+            word = word[n:]
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def format_result(result: dict, context: bool, width: int | None = None) -> str:
+    """Render the result. `width` is the terminal width; None means no wrapping."""
     lines = [line for entry in result["entries"] for line in _table_lines(entry)]
     if context:
         labels = result["labels"]
-        width = max(cell_width(v) for v in labels.values()) + 3
+        label_width = max(cell_width(v) for v in labels.values()) + 3
+        hang = INDENT + " " * label_width
+        room = width - cell_width(hang) if width else 0
+
+        def add(prefix: str, text: str) -> None:
+            parts = _wrap(text, room) if room >= MIN_WRAP_ROOM else [text]
+            lines.append(prefix + parts[0])
+            lines.extend(hang + part for part in parts[1:])
+
         for entry in result["entries"]:
             lines.append("")
             lines.append(_pad(entry["lang"], 2) + "  " + _plain_terms(entry))
             for key in CONTEXT_KEYS:
-                lines.append(INDENT + _pad(labels[key], width) + entry["context"][key])
+                add(INDENT + _pad(labels[key], label_width), entry["context"][key])
             if "romaji" in entry["context"]:
-                lines.append(INDENT + " " * width + entry["context"]["romaji"])
+                add(hang, entry["context"]["romaji"])
     return "\n".join(lines)
 
 
@@ -309,7 +354,9 @@ def _run(args: argparse.Namespace, config_path: Path) -> str:
     system, user = build_prompts(text, languages, args.source, args.context,
                                  str(cfg["explain_in"]))
     reply = provider(system, user, str(model))
-    return format_result(parse_reply(reply, languages, args.context), args.context)
+    # Wrap only for a terminal; piped output keeps one line per field.
+    width = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
+    return format_result(parse_reply(reply, languages, args.context), args.context, width)
 
 
 def main(argv: list[str] | None = None, config_path: Path = CONFIG_PATH) -> int:
