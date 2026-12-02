@@ -284,5 +284,30 @@ class ClaudeCliTest(unittest.TestCase):
         self.assertEqual(str(e.exception), "Not logged in")
 
 
+JA_CTX = {"source": "de", "entries": [{"lang": "ja", "terms": [[["猫", "neko"]]],
+          "context": {"origin": "o", "usage": "u", "example": "猫が寝ています。 (Die Katze schläft.)",
+                      "romaji": "Neko ga  nete imasu."}}]}
+
+
+class ExampleRomajiTest(unittest.TestCase):
+    def test_romaji_line_under_japanese_example(self):
+        r = trns.parse_reply(json.dumps(JA_CTX), ["ja"], context=True)
+        self.assertEqual(trns.format_result(r, True).splitlines()[-2:], [
+            "    Example   猫が寝ています。 (Die Katze schläft.)",
+            "              Neko ga nete imasu."])
+
+    def test_missing_romaji_is_tolerated(self):
+        d = json.loads(json.dumps(JA_CTX))
+        del d["entries"][0]["context"]["romaji"]
+        r = trns.parse_reply(json.dumps(d), ["ja"], context=True)
+        self.assertTrue(trns.format_result(r, True).endswith("(Die Katze schläft.)"))
+
+    def test_prompt_asks_for_example_romaji_only_with_ja(self):
+        with_ja, _ = trns.build_prompts("x", ["de", "ja"], None, True, "source")
+        without, _ = trns.build_prompts("x", ["de", "ru"], None, True, "source")
+        self.assertIn('"romaji"', with_ja)
+        self.assertNotIn('"romaji"', without)
+
+
 if __name__ == "__main__":
     unittest.main()

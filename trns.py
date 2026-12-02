@@ -122,6 +122,9 @@ def build_prompts(text: str, languages: list[str], source: str | None,
             example_gloss=f", followed by its translation into {explain} in parentheses "
                           "(omit the parentheses when the sentence is already in that language)")
     user = f"<text>{text}</text>"
+    if context and "ja" in languages:
+        system += ('\nIn the "ja" entry, "context" also carries "romaji": the Hepburn '
+                   'romanisation of the Japanese example sentence, words separated by spaces.\n')
     if source:
         user += f'\nThe text is in the language with code "{source}".'
     return system, user
@@ -177,6 +180,9 @@ def parse_reply(raw: str, languages: list[str], context: bool) -> dict:
             if not isinstance(ctx, dict):
                 raise TrnsError(f"unexpected reply from the model: no context for '{lang}'")
             entry["context"] = {k: _clean(ctx.get(k), f"{k} for '{lang}'") for k in CONTEXT_KEYS}
+            romaji = ctx.get("romaji")
+            if lang == "ja" and isinstance(romaji, str) and romaji.strip():
+                entry["context"]["romaji"] = " ".join(romaji.split())
         entries.append(entry)
 
     source = data.get("source")
@@ -242,6 +248,8 @@ def format_result(result: dict, context: bool) -> str:
             lines.append(_pad(entry["lang"], 2) + "  " + _plain_terms(entry))
             for key in CONTEXT_KEYS:
                 lines.append(INDENT + _pad(labels[key], width) + entry["context"][key])
+            if "romaji" in entry["context"]:
+                lines.append(INDENT + " " * width + entry["context"]["romaji"])
     return "\n".join(lines)
 
 
