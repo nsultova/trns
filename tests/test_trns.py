@@ -1,7 +1,11 @@
+import contextlib
+import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -145,6 +149,101 @@ class FormatTest(unittest.TestCase):
             "    Herkunft   ahd. ezzan\n"
             "    Gebrauch   neutral\n"
             "    Beispiel   Das Essen ist fertig.")
+
+
+REPLY = json.dumps({"source": "en", "entries": [{"lang": "de", "terms": ["Essen"]}]})
+
+
+def run(argv, cfg_text='languages = ["de"]\n', provider=None):
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "config.toml"
+        p.write_text(cfg_text)
+        out, err = io.StringIO(), io.StringIO()
+        fake = provider or (lambda s, u, m: REPLY)
+        with mock.patch.dict(trns.PROVIDERS, {"claude_cli": fake}), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = trns.main(argv, config_path=p)
+        return code, out.getvalue(), err.getvalue()
+
+
+class MainTest(unittest.TestCase):
+    def test_happy_path(self):
+        self.assertEqual(run(["food"]), (0, "de  Essen\n", ""))
+
+    def test_model_per_mode(self):
+        seen = []
+
+        def fake(s, u, m):
+            seen.append(m)
+            return REPLY
+        run(["food"], provider=fake)
+        run(["-c", "food"], provider=fake)   # fails validation, model still recorded
+        self.assertEqual(seen, ["haiku", "sonnet"])
+
+    def test_words_joined_and_passed_verbatim(self):
+        seen = []
+
+        def fake(s, u, m):
+            seen.append(u)
+            return REPLY
+        run(["--", "-rf", "$(x)", "`y`"], provider=fake)
+        self.assertIn("<text>-rf $(x) `y`</text>", seen[0])
+
+    def test_bad_reply_is_one_line_error(self):
+        code, out, err = run(["food"], provider=lambda s, u, m: "nope")
+        self.assertEqual((code, out), (1, ""))
+        self.assertTrue(err.startswith("trns: "))
+        self.assertEqual(err.count("\n"), 1)
+
+    def test_unknown_provider(self):
+        code, _, err = run(["food"], cfg_text='provider = "nope"\n')
+        self.assertEqual(code, 1)
+        self.assertIn("claude_cli", err)
+
+    def test_malformed_config(self):
+        code, _, err = run(["food"], cfg_text="languages = [\n")
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("trns: "))
+
+    def test_blank_text_is_error_without_calling_provider(self):
+        called = []
+        code, _, err = run(["  "], provider=lambda s, u, m: called.append(1) or REPLY)
+        self.assertEqual((code, called), (1, []))
+        self.assertTrue(err.startswith("trns: "))
+
+    def test_languages_must_be_list_of_strings(self):
+        code, _, err = run(["food"], cfg_text='languages = "en"\n')
+        self.assertEqual(code, 1)
+        self.assertIn("languages", err)
+
+
+class ClaudeCliTest(unittest.TestCase):
+    def test_no_shell_and_text_on_stdin(self):
+        with mock.patch("subprocess.run") as r:
+            r.return_value = mock.Mock(returncode=0, stdout="{}", stderr="")
+            trns.claude_cli("SYS", "<text>-rf $(x) `y`</text>", "haiku")
+        args, kw = r.call_args
+        self.assertIsInstance(args[0], list)
+        self.assertNotIn("shell", {k for k, v in kw.items() if v})
+        self.assertEqual(kw["input"], "<text>-rf $(x) `y`</text>")
+        self.assertEqual(kw["timeout"], 60)
+
+    def test_missing_binary(self):
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            with self.assertRaises(trns.TrnsError):
+                trns.claude_cli("s", "u", "haiku")
+
+    def test_timeout(self):
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("claude", 60)):
+            with self.assertRaises(trns.TrnsError):
+                trns.claude_cli("s", "u", "haiku")
+
+    def test_nonzero_exit_uses_first_stderr_line(self):
+        with mock.patch("subprocess.run") as r:
+            r.return_value = mock.Mock(returncode=1, stdout="", stderr="Not logged in\nmore\n")
+            with self.assertRaises(trns.TrnsError) as e:
+                trns.claude_cli("s", "u", "haiku")
+        self.assertEqual(str(e.exception), "Not logged in")
 
 
 if __name__ == "__main__":

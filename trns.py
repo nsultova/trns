@@ -3,6 +3,8 @@
 import argparse
 import json
 import os
+import subprocess
+import sys
 import tomllib
 import unicodedata
 from pathlib import Path
@@ -117,7 +119,8 @@ def build_prompts(text: str, languages: list[str], source: str | None,
                    else f'the language with code "{explain_in}"')
         system += _SYSTEM_CONTEXT.format(
             explain=explain,
-            example_gloss=f", followed by its translation into {explain} in parentheses")
+            example_gloss=f", followed by its translation into {explain} in parentheses "
+                          "(omit the parentheses when the sentence is already in that language)")
     user = f"<text>{text}</text>"
     if source:
         user += f'\nThe text is in the language with code "{source}".'
@@ -240,3 +243,75 @@ def format_result(result: dict, context: bool) -> str:
             for key in CONTEXT_KEYS:
                 lines.append(INDENT + _pad(labels[key], width) + entry["context"][key])
     return "\n".join(lines)
+
+
+# --- providers --------------------------------------------------------------
+# A provider is a function (system_prompt, user_prompt, model) -> reply text.
+# To add one: write the function, register it in PROVIDERS, set `provider` in
+# the config file.
+
+TIMEOUT_S = 60
+
+
+def claude_cli(system: str, user: str, model: str) -> str:
+    """Ask Claude through the Claude Code CLI, which uses the logged-in subscription."""
+    cmd = [
+        "claude", "-p",
+        "--model", model,
+        "--system-prompt", system,
+        "--tools", "",                 # pure text in, text out
+        "--no-session-persistence",    # lookups do not clutter session history
+        "--setting-sources", "",       # skip user hooks, plugins and CLAUDE.md
+        "--output-format", "text",
+    ]
+    try:
+        proc = subprocess.run(cmd, input=user, capture_output=True, text=True,
+                              timeout=TIMEOUT_S)
+    except FileNotFoundError:
+        raise TrnsError("claude is not installed") from None
+    except subprocess.TimeoutExpired:
+        raise TrnsError(f"claude timed out after {TIMEOUT_S} s") from None
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise TrnsError(detail[0] if detail else f"claude failed (exit {proc.returncode})")
+    return proc.stdout
+
+
+PROVIDERS = {"claude_cli": claude_cli}
+
+
+# --- entry point ------------------------------------------------------------
+
+def _run(args: argparse.Namespace, config_path: Path) -> str:
+    cfg = load_config(config_path)
+    text = " ".join(args.words).strip()
+    if not text:
+        raise TrnsError("nothing to translate")
+    languages = args.to or cfg["languages"]
+    if (not isinstance(languages, list) or not languages
+            or not all(isinstance(x, str) and x for x in languages)):
+        raise TrnsError("config: languages must be a non-empty list of language codes")
+    provider = PROVIDERS.get(cfg["provider"])
+    if provider is None:
+        raise TrnsError(f"unknown provider '{cfg['provider']}' (known: {', '.join(PROVIDERS)})")
+    model = cfg["context_model"] if args.context else cfg["model"]
+    system, user = build_prompts(text, languages, args.source, args.context,
+                                 str(cfg["explain_in"]))
+    reply = provider(system, user, str(model))
+    return format_result(parse_reply(reply, languages, args.context), args.context)
+
+
+def main(argv: list[str] | None = None, config_path: Path = CONFIG_PATH) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        print(_run(args, config_path))
+    except TrnsError as e:
+        print(f"trns: {' '.join(str(e).split())}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
