@@ -21,6 +21,7 @@ DEFAULT_CONFIG = {
     "context_model": "sonnet",
     "languages": ["en", "de", "ru", "bg", "ja"],
     "explain_in": "source",
+    "save_dir": "",
 }
 
 # tomllib cannot write, so the default file is a literal that mirrors DEFAULT_CONFIG.
@@ -30,6 +31,7 @@ model = "haiku"            # plain mode
 context_model = "sonnet"   # context mode (-c)
 languages = ["en", "de", "ru", "bg", "ja"]
 explain_in = "source"      # or a fixed language code such as "de"
+# save_dir = "~/notes/words"   # write each lookup there as a Markdown note
 """
 
 CONFIG_PATH = (
@@ -59,6 +61,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("-t", "--to", metavar="LANG,LANG",
                    type=lambda s: [x.strip().lower() for x in s.split(",") if x.strip()],
                    help="target languages for this call")
+    p.add_argument("-n", "--no-save", action="store_true",
+                   help="do not write a note for this call")
     p.add_argument("words", nargs="+", metavar="WORD")
     return p.parse_args(argv)
 
@@ -298,6 +302,51 @@ def format_result(result: dict, context: bool, width: int | None = None) -> str:
     return "\n".join(lines)
 
 
+# --- notes ------------------------------------------------------------------
+# One Markdown file per looked-up text. A note is written once and afterwards
+# only appended to, so anything added to it by hand survives.
+
+CONTEXT_HEADING = "## Context"
+
+
+def _note_terms(entry: dict) -> str:
+    if entry["lang"] != "ja":
+        return ", ".join(entry["terms"])
+    return ", ".join(
+        f"{''.join(sym for sym, _ in pairs)} ({' '.join(rom for _, rom in pairs)})"
+        for pairs in entry["terms"])
+
+
+def _note_context(result: dict) -> str:
+    lines = [CONTEXT_HEADING]
+    for entry in result["entries"]:
+        lines += ["", f"### {entry['lang']} · {_plain_terms(entry)}"]
+        lines += [f"- **{result['labels'][k]}** {entry['context'][k]}" for k in CONTEXT_KEYS]
+        if "romaji" in entry["context"]:
+            lines.append("  " + entry["context"]["romaji"])
+    return "\n".join(lines) + "\n"
+
+
+def save_note(folder: Path, text: str, result: dict, context: bool) -> None:
+    # The text becomes a file name: no path separators, no hidden files.
+    name = "".join("-" if c in "/\\" or ord(c) < 32 else c for c in text).lstrip(".")[:100]
+    path = folder / f"{name or 'untitled'}.md"
+    old = path.read_text(encoding="utf-8") if path.exists() else None
+    if old is None:
+        source = result["source"].strip().lower()
+        tag = f"#{source}\n\n" if source.replace("-", "").isalnum() else ""
+        new = f"# {text}\n\n{tag}" + "".join(
+            f"- **{e['lang']}** {_note_terms(e)}\n" for e in result["entries"])
+        if context:
+            new += "\n" + _note_context(result)
+    elif context and CONTEXT_HEADING not in old:
+        new = old + ("" if old.endswith("\n") else "\n") + "\n" + _note_context(result)
+    else:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    path.write_text(new, encoding="utf-8")
+
+
 # --- providers --------------------------------------------------------------
 # A provider is a function (system_prompt, user_prompt, model) -> reply text.
 # To add one: write the function, register it in PROVIDERS, set `provider` in
@@ -350,13 +399,22 @@ def _run(args: argparse.Namespace, config_path: Path) -> str:
     provider = PROVIDERS.get(cfg["provider"]) if isinstance(cfg["provider"], str) else None
     if provider is None:
         raise TrnsError(f"unknown provider '{cfg['provider']}' (known: {', '.join(PROVIDERS)})")
+    if not isinstance(cfg["save_dir"], str):
+        raise TrnsError("config: save_dir must be a folder path in quotes")
     model = cfg["context_model"] if args.context else cfg["model"]
     system, user = build_prompts(text, languages, args.source, args.context,
                                  str(cfg["explain_in"]))
     reply = provider(system, user, str(model))
     # Wrap only for a terminal; piped output keeps one line per field.
     width = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
-    return format_result(parse_reply(reply, languages, args.context), args.context, width)
+    result = parse_reply(reply, languages, args.context)
+    if cfg["save_dir"].strip() and not args.no_save:
+        try:
+            save_note(Path(cfg["save_dir"].strip()).expanduser(), text, result, args.context)
+        except (OSError, UnicodeDecodeError) as e:
+            # The translation is still worth showing.
+            print(f"trns: cannot save the note: {' '.join(str(e).split())}", file=sys.stderr)
+    return format_result(result, args.context, width)
 
 
 def main(argv: list[str] | None = None, config_path: Path = CONFIG_PATH) -> int:

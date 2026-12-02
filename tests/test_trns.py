@@ -352,5 +352,91 @@ class TrailingProseTest(unittest.TestCase):
         self.assertEqual(trns.parse_reply(raw, ["de"], False)["entries"][0]["terms"], ["Essen"])
 
 
+CTX_REPLY = json.dumps({"source": "en", "entries": [
+    {"lang": "de", "terms": ["Essen"],
+     "context": {"origin": "ahd. ezzan", "usage": "neutral", "example": "Das Essen ist fertig."}},
+    {"lang": "ja", "terms": [[["食", "ta"], ["べ", "be"], ["物", "mono"]]],
+     "context": {"origin": "o", "usage": "u", "example": "食べ物です。", "romaji": "tabemono desu"}},
+]})
+
+
+class SaveTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "words"
+        self.cfg = f'languages = ["de", "ja"]\nsave_dir = "{self.dir}"\n'
+
+    def run_ctx(self, argv):
+        return run(argv, cfg_text=self.cfg, provider=lambda s, u, m: CTX_REPLY)
+
+    def test_off_by_default(self):
+        self.assertNotIn("save_dir", trns.DEFAULT_CONFIG_TOML.replace("# save_dir", ""))
+        self.assertEqual(trns.DEFAULT_CONFIG["save_dir"], "")
+
+    def test_plain_lookup_writes_note(self):
+        code, _, err = self.run_ctx(["food"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((self.dir / "food.md").read_text(encoding="utf-8"),
+            "# food\n"
+            "\n"
+            "#en\n"
+            "\n"
+            "- **de** Essen\n"
+            "- **ja** 食べ物 (ta be mono)\n")
+
+    def test_context_lookup_writes_context_section(self):
+        self.run_ctx(["-c", "food"])
+        note = (self.dir / "food.md").read_text(encoding="utf-8")
+        self.assertIn("\n## Context\n", note)
+        self.assertIn("### de · Essen\n"
+                      "- **Origin** ahd. ezzan\n"
+                      "- **Usage** neutral\n"
+                      "- **Example** Das Essen ist fertig.\n", note)
+        self.assertIn("- **Example** 食べ物です。\n  tabemono desu\n", note)
+
+    def test_repeat_lookup_keeps_hand_written_notes(self):
+        self.run_ctx(["food"])
+        path = self.dir / "food.md"
+        mine = path.read_text(encoding="utf-8") + "\nmy mnemonic\n"
+        path.write_text(mine, encoding="utf-8")
+        self.run_ctx(["food"])                      # plain again: untouched
+        self.assertEqual(path.read_text(encoding="utf-8"), mine)
+        self.run_ctx(["-c", "food"])                # context: appended once
+        after = path.read_text(encoding="utf-8")
+        self.assertTrue(after.startswith(mine))
+        self.assertEqual(after.count("## Context"), 1)
+        self.run_ctx(["-c", "food"])                # context again: untouched
+        self.assertEqual(path.read_text(encoding="utf-8"), after)
+
+    def test_no_save_flag(self):
+        self.run_ctx(["-n", "food"])
+        self.assertFalse(self.dir.exists())
+
+    def test_file_name_cannot_leave_the_folder(self):
+        self.run_ctx(["../a/b"])
+        self.assertEqual([p.name for p in self.dir.iterdir()], ["-a-b.md"])
+        self.run_ctx(["--", ".hidden"])
+        self.assertTrue((self.dir / "hidden.md").exists())
+
+    def test_odd_source_code_gives_no_tag(self):
+        reply = json.dumps({"source": "x y](z", "entries": json.loads(CTX_REPLY)["entries"]})
+        run(["food"], cfg_text=self.cfg, provider=lambda s, u, m: reply)
+        self.assertNotIn("#", (self.dir / "food.md").read_text(encoding="utf-8")[1:])
+
+    def test_save_failure_still_prints_translation(self):
+        self.dir.parent.joinpath("words").write_text("a file, not a folder")
+        code, out, err = self.run_ctx(["food"])
+        self.assertEqual(code, 0)
+        self.assertIn("de  Essen", out)
+        self.assertTrue(err.startswith("trns: cannot save"))
+        self.assertEqual(err.count("\n"), 1)
+
+    def test_save_dir_must_be_string(self):
+        code, _, err = run(["food"], cfg_text='languages = ["de"]\nsave_dir = 3\n')
+        self.assertEqual(code, 1)
+        self.assertIn("save_dir", err)
+
+
 if __name__ == "__main__":
     unittest.main()
