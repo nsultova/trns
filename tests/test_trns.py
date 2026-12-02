@@ -107,5 +107,45 @@ class PromptTest(unittest.TestCase):
         self.assertIn("origin", sys_ctx)
 
 
+class FormatTest(unittest.TestCase):
+    def test_plain_table(self):
+        r = {"source": "en", "entries": [
+            {"lang": "de", "terms": ["Essen", "Nahrung"]},
+            {"lang": "ja", "terms": [[["食", "ta"], ["べ", "be"], ["物", "mono"]]]}]}
+        self.assertEqual(trns.format_result(r, False),
+            "de  Essen, Nahrung\n"
+            "ja  食  べ  物\n"
+            "    ta  be  mono")
+
+    def test_wide_group_and_long_romaji(self):
+        r = {"source": "en", "entries": [{"lang": "ja", "terms": [
+            [["きょ", "kyo"], ["う", "u"]],
+            [["私", "watashi"], ["、", ""]]]}]}
+        self.assertEqual(trns.format_result(r, False),
+            "ja  きょ  う\n"
+            "    kyo   u\n"
+            "    私       、\n"
+            "    watashi")
+
+    def test_no_trailing_whitespace(self):
+        r = {"source": "en", "entries": [{"lang": "ja", "terms": [[["物", "mono"], ["。", ""]]]}]}
+        for line in trns.format_result(r, False).splitlines():
+            self.assertEqual(line, line.rstrip())
+
+    def test_context_block(self):
+        r = {"source": "de",
+             "labels": {"origin": "Herkunft", "usage": "Gebrauch", "example": "Beispiel"},
+             "entries": [{"lang": "de", "terms": ["Essen"],
+                          "context": {"origin": "ahd. ezzan", "usage": "neutral",
+                                      "example": "Das Essen ist fertig."}}]}
+        self.assertEqual(trns.format_result(r, True),
+            "de  Essen\n"
+            "\n"
+            "de  Essen\n"
+            "    Herkunft   ahd. ezzan\n"
+            "    Gebrauch   neutral\n"
+            "    Beispiel   Das Essen ist fertig.")
+
+
 if __name__ == "__main__":
     unittest.main()

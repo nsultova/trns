@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import tomllib
+import unicodedata
 from pathlib import Path
 
 
@@ -184,3 +185,58 @@ def parse_reply(raw: str, languages: list[str], context: bool) -> dict:
         result["labels"] = ({k: labels[k].strip() for k in CONTEXT_KEYS} if ok
                             else dict(DEFAULT_LABELS))
     return result
+
+
+# --- formatting -------------------------------------------------------------
+
+INDENT = "    "
+
+
+def cell_width(s: str) -> int:
+    """Terminal cells a string occupies: East Asian wide characters take two."""
+    return sum(
+        0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+        for c in s)
+
+
+def _pad(s: str, width: int) -> str:
+    return s + " " * (width - cell_width(s))
+
+
+def _ja_lines(pairs: list) -> tuple[str, str]:
+    """Symbols line and romaji line, each romaji aligned under its symbol."""
+    widths = [max(cell_width(sym), cell_width(rom)) + 2 for sym, rom in pairs]
+    symbols = "".join(_pad(sym, w) for (sym, _), w in zip(pairs, widths))
+    romaji = "".join(_pad(rom, w) for (_, rom), w in zip(pairs, widths))
+    return symbols.rstrip(), romaji.rstrip()
+
+
+def _table_lines(entry: dict) -> list[str]:
+    head = _pad(entry["lang"], 2) + "  "
+    if entry["lang"] != "ja":
+        return [head + ", ".join(entry["terms"])]
+    lines = []
+    for pairs in entry["terms"]:
+        symbols, romaji = _ja_lines(pairs)
+        lines.append((INDENT if lines else head) + symbols)
+        lines.append((INDENT + romaji).rstrip())
+    return lines
+
+
+def _plain_terms(entry: dict) -> str:
+    if entry["lang"] != "ja":
+        return ", ".join(entry["terms"])
+    return ", ".join("".join(sym for sym, _ in pairs) for pairs in entry["terms"])
+
+
+def format_result(result: dict, context: bool) -> str:
+    lines = [line for entry in result["entries"] for line in _table_lines(entry)]
+    if context:
+        labels = result["labels"]
+        width = max(cell_width(v) for v in labels.values()) + 3
+        for entry in result["entries"]:
+            lines.append("")
+            lines.append(_pad(entry["lang"], 2) + "  " + _plain_terms(entry))
+            for key in CONTEXT_KEYS:
+                lines.append(INDENT + _pad(labels[key], width) + entry["context"][key])
+    return "\n".join(lines)
