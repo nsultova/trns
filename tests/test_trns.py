@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -44,6 +45,66 @@ class ArgsTest(unittest.TestCase):
 
     def test_word_starting_with_dash_after_double_dash(self):
         self.assertEqual(trns.parse_args(["--", "-ness"]).words, ["-ness"])
+
+
+GOOD = {"source": "en", "entries": [
+    {"lang": "ja", "terms": [[["食", "ta"], ["べ", "be"], ["物", "mono"]]]},
+    {"lang": "de", "terms": ["Essen", "Nahrung"]},
+    {"lang": "fr", "terms": ["nourriture"]},
+]}
+
+
+class ParseReplyTest(unittest.TestCase):
+    def test_good_reply_ordered_and_filtered(self):
+        r = trns.parse_reply(json.dumps(GOOD), ["de", "ja"], context=False)
+        self.assertEqual([e["lang"] for e in r["entries"]], ["de", "ja"])
+        self.assertEqual(r["entries"][0]["terms"], ["Essen", "Nahrung"])
+
+    def test_fenced_reply_with_prose(self):
+        raw = "Here you go:\n```json\n" + json.dumps(GOOD) + "\n```\n"
+        self.assertEqual(len(trns.parse_reply(raw, ["de", "ja"], False)["entries"]), 2)
+
+    def test_not_json(self):
+        with self.assertRaises(trns.TrnsError):
+            trns.parse_reply("sorry, I cannot", ["de"], False)
+
+    def test_missing_language_named_in_error(self):
+        with self.assertRaises(trns.TrnsError) as e:
+            trns.parse_reply(json.dumps(GOOD), ["de", "ru"], False)
+        self.assertIn("ru", str(e.exception))
+
+    def test_ja_term_must_be_pairs(self):
+        bad = {"source": "en", "entries": [{"lang": "ja", "terms": ["食べ物"]}]}
+        with self.assertRaises(trns.TrnsError):
+            trns.parse_reply(json.dumps(bad), ["ja"], False)
+
+    def test_empty_terms_rejected(self):
+        bad = {"source": "en", "entries": [{"lang": "de", "terms": []}]}
+        with self.assertRaises(trns.TrnsError):
+            trns.parse_reply(json.dumps(bad), ["de"], False)
+
+    def test_context_required_in_context_mode(self):
+        with self.assertRaises(trns.TrnsError):
+            trns.parse_reply(json.dumps(GOOD), ["de"], context=True)
+
+    def test_context_labels_default_to_english(self):
+        d = {"source": "en", "entries": [{"lang": "de", "terms": ["Essen"],
+             "context": {"origin": "o", "usage": "u", "example": "x"}}]}
+        r = trns.parse_reply(json.dumps(d), ["de"], context=True)
+        self.assertEqual(r["labels"], {"origin": "Origin", "usage": "Usage", "example": "Example"})
+
+
+class PromptTest(unittest.TestCase):
+    def test_user_prompt_carries_text_verbatim(self):
+        _, user = trns.build_prompts('a "b" $c', ["en", "de"], None, False, "source")
+        self.assertIn('<text>a "b" $c</text>', user)
+
+    def test_system_prompt_lists_languages_and_mode(self):
+        sys_plain, _ = trns.build_prompts("x", ["en", "bg"], None, False, "source")
+        sys_ctx, _ = trns.build_prompts("x", ["en", "bg"], "de", True, "de")
+        self.assertIn("bg", sys_plain)
+        self.assertNotIn("origin", sys_plain)
+        self.assertIn("origin", sys_ctx)
 
 
 if __name__ == "__main__":
