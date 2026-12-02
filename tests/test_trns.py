@@ -216,6 +216,39 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("languages", err)
 
+    def test_uppercase_codes_match_lowercase_reply(self):
+        seen = []
+
+        def fake(s, u, m):
+            seen.append(s)
+            return REPLY
+        code, out, _ = run(["-t", "DE", "food"], cfg_text='languages = ["EN"]\n', provider=fake)
+        self.assertEqual((code, out), (0, "de  Essen\n"))
+        self.assertNotIn("EN", seen[0])  # -t replaced the configured languages
+
+    def test_reply_codes_are_case_insensitive(self):
+        raw = json.dumps({"source": "en", "entries": [{"lang": "DE", "terms": ["Essen"]}]})
+        self.assertEqual(run(["food"], provider=lambda s, u, m: raw)[:2], (0, "de  Essen\n"))
+
+    def test_provider_of_wrong_type_is_one_line_error(self):
+        code, _, err = run(["food"], cfg_text='provider = ["claude_cli"]\n')
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("trns: "))
+
+    def test_config_not_utf8_is_one_line_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "config.toml"
+            p.write_bytes(b'model = "\xff"\n')
+            with self.assertRaises(trns.TrnsError):
+                trns.load_config(p)
+
+    def test_unwritable_config_dir_is_trns_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            blocker = Path(d) / "file"
+            blocker.write_text("x")
+            with self.assertRaises(trns.TrnsError):
+                trns.load_config(blocker / "trns" / "config.toml")
+
 
 class ClaudeCliTest(unittest.TestCase):
     def test_no_shell_and_text_on_stdin(self):
@@ -230,6 +263,11 @@ class ClaudeCliTest(unittest.TestCase):
 
     def test_missing_binary(self):
         with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            with self.assertRaises(trns.TrnsError):
+                trns.claude_cli("s", "u", "haiku")
+
+    def test_unrunnable_binary(self):
+        with mock.patch("subprocess.run", side_effect=PermissionError):
             with self.assertRaises(trns.TrnsError):
                 trns.claude_cli("s", "u", "haiku")
 

@@ -37,13 +37,13 @@ CONFIG_PATH = (
 
 
 def load_config(path: Path) -> dict:
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(DEFAULT_CONFIG_TOML, encoding="utf-8")
     try:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(DEFAULT_CONFIG_TOML, encoding="utf-8")
         with open(path, "rb") as f:
             return {**DEFAULT_CONFIG, **tomllib.load(f)}
-    except (tomllib.TOMLDecodeError, OSError) as e:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
         raise TrnsError(f"cannot read config {path}: {e}") from e
 
 
@@ -56,7 +56,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("-f", "--from", dest="source", metavar="LANG",
                    help="source language (default: detected)")
     p.add_argument("-t", "--to", metavar="LANG,LANG",
-                   type=lambda s: [x.strip() for x in s.split(",") if x.strip()],
+                   type=lambda s: [x.strip().lower() for x in s.split(",") if x.strip()],
                    help="target languages for this call")
     p.add_argument("words", nargs="+", metavar="WORD")
     return p.parse_args(argv)
@@ -165,7 +165,7 @@ def parse_reply(raw: str, languages: list[str], context: bool) -> dict:
     by_lang = {}
     for entry in data["entries"]:
         if isinstance(entry, dict) and isinstance(entry.get("lang"), str):
-            by_lang.setdefault(entry["lang"], entry)
+            by_lang.setdefault(entry["lang"].strip().lower(), entry)
 
     entries = []
     for lang in languages:
@@ -269,6 +269,8 @@ def claude_cli(system: str, user: str, model: str) -> str:
                               timeout=TIMEOUT_S)
     except FileNotFoundError:
         raise TrnsError("claude is not installed") from None
+    except OSError as e:
+        raise TrnsError(f"cannot run claude: {e}") from None
     except subprocess.TimeoutExpired:
         raise TrnsError(f"claude timed out after {TIMEOUT_S} s") from None
     if proc.returncode != 0:
@@ -291,7 +293,8 @@ def _run(args: argparse.Namespace, config_path: Path) -> str:
     if (not isinstance(languages, list) or not languages
             or not all(isinstance(x, str) and x for x in languages)):
         raise TrnsError("config: languages must be a non-empty list of language codes")
-    provider = PROVIDERS.get(cfg["provider"])
+    languages = [x.strip().lower() for x in languages]
+    provider = PROVIDERS.get(cfg["provider"]) if isinstance(cfg["provider"], str) else None
     if provider is None:
         raise TrnsError(f"unknown provider '{cfg['provider']}' (known: {', '.join(PROVIDERS)})")
     model = cfg["context_model"] if args.context else cfg["model"]
